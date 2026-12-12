@@ -1,4 +1,4 @@
-"""Pipeline BCRPData con grupos, cruces, Excel, CSV, grafico, PDF y detalle."""
+"""Pipeline BCRPData con analitica cuantitativa, cruces, Excel, CSV, grafico, PDF y detalle."""
 
 from datetime import datetime
 import os
@@ -6,6 +6,11 @@ import subprocess
 import sys
 import pandas as pd
 import requests
+from analytics import (
+    analizar_rezagos_pares,
+    calcular_metricas_serie,
+    calcular_ytd_serie,
+)
 from config import GRUPOS_TEMATICOS, PERIODO_FIN, PERIODO_INICIO, SERIES_BCRP
 from explain import (
     analizar_cruce_tematico,
@@ -83,7 +88,7 @@ def _construir_cobertura_simple(meses_maximos: list[str]) -> str:
 
 
 def consultar_detalle_indicador(codigo_o_nombre: str) -> None:
-    """Muestra detalle reciente, variaciones (1m, 3m, 12m), lectura y guia de revision."""
+    """Muestra detalle reciente, metricas historicas, variaciones y guia de revision."""
     fecha_consulta_dt = datetime.now()
     fecha_consulta = fecha_consulta_dt.strftime("%Y-%m-%d %H:%M")
 
@@ -120,6 +125,7 @@ def consultar_detalle_indicador(codigo_o_nombre: str) -> None:
         ultimo_periodo=f_ult,
         fecha_consulta_dt=fecha_consulta_dt,
     )
+    metricas = calcular_metricas_serie(df_s[col])
 
     var_3m = (
         float(ultimo[col]) - float(df_s.iloc[-4][col])
@@ -145,6 +151,15 @@ def consultar_detalle_indicador(codigo_o_nombre: str) -> None:
         print(f"  Variacion vs. 3 meses atras: {var_3m:+.2f}")
     if var_12m is not None:
         print(f"  Variacion vs. 12 meses atras: {var_12m:+.2f}")
+    if metricas:
+        print(
+            f"  Contexto historico: percentil {metricas['percentil_hist']:.1f} | "
+            f"Z-score {metricas['z_score']:+.2f} | media hist. {metricas['media_hist']:.2f}"
+        )
+        print(
+            f"  Medias moviles: MA(3m) {metricas['ma_3m']:.2f} | "
+            f"MA(12m) {metricas['ma_12m']:.2f}"
+        )
     print(f"\n  Que conlleva el resultado:\n    {diag['lectura_economica']}")
     print(f"\n  Que revisar para profundizar:\n    {diag['guia_revision']}\n")
 
@@ -156,7 +171,7 @@ def consultar_detalle_indicador(codigo_o_nombre: str) -> None:
 
 
 def ejecutar_pipeline(opcion_grupo: str = "6", abrir_doc: bool = True) -> None:
-    """Ejecuta extraccion, resumen, cruces, Excel, CSV, grafico y PDF."""
+    """Ejecuta extraccion, analitica, cruces, Excel, CSV, grafico y PDF."""
     fecha_consulta_dt = datetime.now()
     fecha_consulta = fecha_consulta_dt.strftime("%Y-%m-%d %H:%M")
 
@@ -203,7 +218,7 @@ def ejecutar_pipeline(opcion_grupo: str = "6", abrir_doc: bool = True) -> None:
     ultimos_valores = {}
     meses_maximos = []
 
-    print("\n  Resumen reciente por indicador:")
+    print("\n  Resumen reciente e interpretacion por indicador:")
     print("  " + "-" * 72)
     for codigo, meta in series_filtradas.items():
         col = meta["nombre_corto"]
@@ -228,11 +243,16 @@ def ejecutar_pipeline(opcion_grupo: str = "6", abrir_doc: bool = True) -> None:
             ultimo_periodo=f_ult,
             fecha_consulta_dt=fecha_consulta_dt,
         )
+        metricas = calcular_metricas_serie(serie_valida[col])
+        ytd_val = calcular_ytd_serie(df_consolidado, col)
 
+        pos_txt = metricas.get("posicion_resumen", "")
         print(
             f"  * {meta['titulo']} ({f_ult} | {diag['estado_frescura']}): "
             f"{ultimo[col]:.2f} {meta['unidad']} [prev: {previo[col]:.2f} | {diag['estado']}]"
         )
+        if pos_txt:
+            print(f"    Contexto: {pos_txt}")
         print(f"    -> {diag['lectura_economica']}")
 
         reporte_filas.append({
@@ -246,6 +266,11 @@ def ejecutar_pipeline(opcion_grupo: str = "6", abrir_doc: bool = True) -> None:
             "variacion": diag["variacion_absoluta"],
             "unidad": meta["unidad"],
             "direccion": diag["estado"],
+            "percentil_hist": metricas.get("percentil_hist"),
+            "z_score": metricas.get("z_score"),
+            "ma_3m": metricas.get("ma_3m"),
+            "ma_12m": metricas.get("ma_12m"),
+            "ytd_pct": ytd_val,
             "interpretacion_economica": diag["lectura_economica"],
             "guia_revision": diag["guia_revision"],
             "fuente": "BCRPData API",
@@ -266,10 +291,24 @@ def ejecutar_pipeline(opcion_grupo: str = "6", abrir_doc: bool = True) -> None:
     cruces = analizar_cruce_tematico(grupo_clave, ultimos_valores)
     notas_metodologicas = obtener_notas_metodologicas(grupo_clave)
 
+    pares_rezagos = [
+        ("tasa_referencia", "inflacion_12m", "Transmision monetaria (Tasa ref. vs. IPC 12m)"),
+        ("terminos_intercambio_var", "tipo_cambio_venta", "Canal externo-cambiario (Terminos de intercambio vs. TC)"),
+        ("exportaciones_fob_musd", "balanza_comercial_musd", "Impulso exportador vs. balanza comercial"),
+        ("demanda_interna_12m", "importaciones_fob_musd", "Gasto interno vs. importaciones FOB"),
+    ]
+    rezagos_hallazgos = analizar_rezagos_pares(df_consolidado, pares_rezagos, max_rezago=6)
+
     print("\n  Cruces tematicos:")
     print("  " + "-" * 72)
     for idx, texto_cruce in enumerate(cruces, start=1):
         print(f"  {idx}. {texto_cruce}")
+
+    if rezagos_hallazgos:
+        print("\n  Dinamica temporal y correlaciones con rezagos:")
+        print("  " + "-" * 72)
+        for idx, item_rezago in enumerate(rezagos_hallazgos, start=1):
+            print(f"  {idx}. {item_rezago}")
 
     cobertura_simple = _construir_cobertura_simple(meses_maximos)
     print(f"\n  Trazabilidad: Fuente BCRPData API | Consultado: {fecha_consulta}")
@@ -281,6 +320,7 @@ def ejecutar_pipeline(opcion_grupo: str = "6", abrir_doc: bool = True) -> None:
         "fuente": "BCRPData API",
         "fecha_consulta": fecha_consulta,
     })
+    df_rezagos = pd.DataFrame({"dinamica_rezagos": rezagos_hallazgos})
     df_meta = pd.DataFrame(meta_filas)
     df_notas = pd.DataFrame({"nota_metodologica": notas_metodologicas})
 
@@ -293,6 +333,8 @@ def ejecutar_pipeline(opcion_grupo: str = "6", abrir_doc: bool = True) -> None:
     with pd.ExcelWriter(ruta_excel, engine="openpyxl") as writer:
         df_reporte.to_excel(writer, sheet_name="Resumen_Indicadores", index=False)
         df_cruces.to_excel(writer, sheet_name="Cruces_Tematicos", index=False)
+        if not df_rezagos.empty:
+            df_rezagos.to_excel(writer, sheet_name="Dinamica_Rezagos", index=False)
         df_notas.to_excel(writer, sheet_name="Notas_Metodologicas", index=False)
         df_meta.to_excel(writer, sheet_name="Trazabilidad", index=False)
         df_consolidado.tail(60).to_excel(writer, sheet_name="Ultimos_60_Meses", index=False)
@@ -313,6 +355,7 @@ def ejecutar_pipeline(opcion_grupo: str = "6", abrir_doc: bool = True) -> None:
         filas_resumen=reporte_filas,
         cruces=cruces,
         notas_metodologicas=notas_metodologicas,
+        rezagos=rezagos_hallazgos,
         ruta_grafico=ruta_img,
     )
 

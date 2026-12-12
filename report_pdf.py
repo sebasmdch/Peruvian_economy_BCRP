@@ -1,4 +1,4 @@
-"""Reporte tipo consultoria en PDF con interpretacion primero, grafico y nota tecnica."""
+"""Reporte tipo consultoria en PDF con interpretacion, rezagos, grafico y nota tecnica."""
 
 from fpdf import FPDF
 
@@ -82,6 +82,7 @@ def generar_reporte_pdf(
     filas_resumen: list[dict],
     cruces: list[str],
     notas_metodologicas: list[str],
+    rezagos: list[str] | None = None,
     ruta_grafico: str | None = None,
 ) -> None:
     """Genera el PDF estructurado como nota de consultoria / revista."""
@@ -97,7 +98,7 @@ def generar_reporte_pdf(
     pdf.set_text_color(71, 85, 105)
     _escribir(pdf, f"Cobertura temporal: {cobertura_simple}", h=5.0)
 
-    # 1. Interpretacion economica y cruces (primero para lectura de coyuntura)
+    # 1. Interpretacion economica y cruces
     _titulo_seccion(pdf, "1. Interpretacion Economica y Cruces de Coyuntura")
     pdf.set_font("Helvetica", "", 9.0)
     pdf.set_text_color(30, 41, 59)
@@ -105,7 +106,7 @@ def generar_reporte_pdf(
         _escribir(pdf, f"{idx}. {cruce}", h=4.8)
         pdf.ln(1)
 
-    # 2. Panorama numerico y lectura por indicador
+    # 2. Panorama numerico, contexto historico y lectura por indicador
     _titulo_seccion(pdf, "2. Panorama Numerico e Interpretacion por Indicador")
     for fila in filas_resumen:
         cabecera = (
@@ -117,19 +118,41 @@ def generar_reporte_pdf(
         pdf.set_text_color(15, 41, 74)
         _escribir(pdf, cabecera, h=4.7)
 
+        extras = []
+        if fila.get("percentil_hist") is not None and fila.get("z_score") is not None:
+            extras.append(f"Percentil hist.: p{fila['percentil_hist']:.1f} (Z={fila['z_score']:+.2f})")
+        if fila.get("ma_3m") is not None and fila.get("ma_12m") is not None:
+            extras.append(f"MA(3m): {fila['ma_3m']:.2f} | MA(12m): {fila['ma_12m']:.2f}")
+        if fila.get("ytd_pct") is not None:
+            extras.append(f"YTD: {fila['ytd_pct']:+.2f}%")
+
+        if extras:
+            pdf.set_font("Helvetica", "I", 8.0)
+            pdf.set_text_color(71, 85, 105)
+            _escribir(pdf, "Metricas: " + "  ·  ".join(extras), h=4.2)
+
         pdf.set_font("Helvetica", "", 8.5)
         pdf.set_text_color(51, 65, 85)
         _escribir(pdf, fila["interpretacion_economica"], h=4.5)
         pdf.ln(1.5)
 
-    # 3. Grafico en pagina dedicada
+    # 3. Dinamica de rezagos y asociaciones historicas
+    if rezagos:
+        _titulo_seccion(pdf, "3. Dinamica de Rezagos y Asociaciones Historicas")
+        pdf.set_font("Helvetica", "", 8.6)
+        pdf.set_text_color(30, 41, 59)
+        for idx, item in enumerate(rezagos, start=1):
+            _escribir(pdf, f"{idx}. {item}", h=4.6)
+            pdf.ln(0.8)
+
+    # 4. Grafico en pagina dedicada
     if ruta_grafico:
         pdf.add_page()
-        _titulo_seccion(pdf, "3. Evolucion Historica del Grupo")
+        _titulo_seccion(pdf, "4. Evolucion Historica del Grupo")
         pdf.image(ruta_grafico, x=pdf.l_margin, w=pdf.epw)
 
-    # 4. Nota metodologica y criterios de revision al cierre
-    _titulo_seccion(pdf, "4. Nota Metodologica y Criterios de Revision")
+    # 5. Nota metodologica y criterios de revision al cierre
+    _titulo_seccion(pdf, "5. Nota Metodologica y Criterios de Revision")
     pdf.set_font("Helvetica", "", 8.4)
     pdf.set_text_color(71, 85, 105)
     for nota in notas_metodologicas:
