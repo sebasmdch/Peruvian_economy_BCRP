@@ -1,0 +1,16 @@
+﻿.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+data/
+*.csv
+*.xlsx
+*.parquet
+*.pdf
+.env
+
+.DS_Store
+Thumbs.db
+.vscode/
